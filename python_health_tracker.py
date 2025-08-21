@@ -1,0 +1,536 @@
+import tkinter as tk
+from tkinter import ttk, messagebox
+import threading
+import time
+import json
+import os
+from datetime import datetime, timedelta
+import random
+from plyer import notification  # pip install plyer
+import pystray
+from PIL import Image, ImageDraw
+from pystray import MenuItem as item
+import sys
+
+class HealthTracker:
+    def __init__(self):
+        self.root = tk.Tk()
+        self.root.title("PC Health Tracker")
+        self.root.geometry("800x600")
+        self.root.configure(bg='#f0f8ff')
+        
+        # Данные приложения
+        self.settings = {
+            'eye_break_interval': 20,  # минуты
+            'stretch_break_interval': 60,  # минуты
+            'long_break_interval': 120,  # минуты
+            'notifications': True,
+            'minimize_to_tray': True,
+            'auto_start': True
+        }
+        
+        self.stats = {
+            'session_start': datetime.now(),
+            'screen_time': 0,
+            'eye_breaks_taken': 0,
+            'stretch_breaks_taken': 0,
+            'water_count': 0,
+            'current_streak': 3
+        }
+        
+        self.last_breaks = {
+            'eye': datetime.now(),
+            'stretch': datetime.now(),
+            'long': datetime.now()
+        }
+        
+        self.ai_tips = [
+            "Попробуйте метод Помодоро: 25 минут работы, 5 минут перерыва.",
+            "Держите бутылку воды на видном месте - это поможет не забывать пить.",
+            "Каждый час делайте 10 приседаний или отжиманий от стола.",
+            "Настройте освещение так, чтобы на экране не было бликов.",
+            "Используйте темную тему в приложениях - это снижает нагрузку на глаза.",
+            "Поставьте увлажнитель воздуха - сухой воздух усиливает синдром сухого глаза.",
+            "Отрегулируйте высоту стула так, чтобы ноги стояли полной стопой на полу.",
+            "Монитор должен быть на расстоянии вытянутой руки от ваших глаз.",
+            "Делайте упражнения для глаз: медленные круговые движения глазными яблоками.",
+            "Проветривайте комнату каждые 2 часа для поддержания свежего воздуха."
+        ]
+        
+        self.current_tip = random.choice(self.ai_tips)
+        
+        # Загружаем настройки
+        self.load_settings()
+        
+        # Создаем интерфейс
+        self.create_interface()
+        
+        # Запускаем фоновые процессы
+        self.running = True
+        self.start_background_threads()
+        
+        # Настройка системного трея
+        self.setup_tray()
+        
+        # Обработка закрытия окна
+        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
+
+    def create_interface(self):
+        # Главный фрейм
+        main_frame = ttk.Frame(self.root, padding="10")
+        main_frame.grid(row=0, column=0, sticky=(tk.W, tk.E, tk.N, tk.S))
+        
+        # Заголовок
+        title_frame = ttk.Frame(main_frame)
+        title_frame.grid(row=0, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=(0, 20))
+        
+        ttk.Label(title_frame, text="PC Health Tracker", 
+                 font=('Arial', 20, 'bold')).grid(row=0, column=0, sticky=tk.W)
+        ttk.Label(title_frame, text="Умный помощник для здоровой работы", 
+                 font=('Arial', 10)).grid(row=1, column=0, sticky=tk.W)
+        
+        # Статистика времени
+        self.time_label = ttk.Label(title_frame, text="Время за ПК: 0ч 0м", 
+                                   font=('Arial', 12, 'bold'))
+        self.time_label.grid(row=0, column=1, sticky=tk.E)
+        
+        # Health Score
+        self.health_score_label = ttk.Label(title_frame, text="Health Score: 100", 
+                                           font=('Arial', 12, 'bold'))
+        self.health_score_label.grid(row=1, column=1, sticky=tk.E)
+        
+        # Notebook для вкладок
+        notebook = ttk.Notebook(main_frame)
+        notebook.grid(row=1, column=0, columnspan=3, sticky=(tk.W, tk.E, tk.N, tk.S), pady=10)
+        
+        # Вкладка "Таймеры"
+        timers_frame = ttk.Frame(notebook, padding="10")
+        notebook.add(timers_frame, text="Таймеры")
+        self.create_timers_tab(timers_frame)
+        
+        # Вкладка "Статистика"
+        stats_frame = ttk.Frame(notebook, padding="10")
+        notebook.add(stats_frame, text="Статистика")
+        self.create_stats_tab(stats_frame)
+        
+        # Вкладка "ИИ Советы"
+        ai_frame = ttk.Frame(notebook, padding="10")
+        notebook.add(ai_frame, text="ИИ Советы")
+        self.create_ai_tab(ai_frame)
+        
+        # Вкладка "Настройки"
+        settings_frame = ttk.Frame(notebook, padding="10")
+        notebook.add(settings_frame, text="Настройки")
+        self.create_settings_tab(settings_frame)
+        
+        # Панель быстрых действий
+        actions_frame = ttk.LabelFrame(main_frame, text="Быстрые действия", padding="10")
+        actions_frame.grid(row=2, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=10)
+        
+        ttk.Button(actions_frame, text="👁️ Отдых для глаз", 
+                  command=lambda: self.take_break('eye')).grid(row=0, column=0, padx=5)
+        ttk.Button(actions_frame, text="🤸 Размяться", 
+                  command=lambda: self.take_break('stretch')).grid(row=0, column=1, padx=5)
+        ttk.Button(actions_frame, text="💧 Выпил воды", 
+                  command=self.drink_water).grid(row=0, column=2, padx=5)
+        ttk.Button(actions_frame, text="🧠 Новый совет", 
+                  command=self.get_new_tip).grid(row=0, column=3, padx=5)
+        
+        # Конфигурируем веса для растягивания
+        main_frame.columnconfigure(0, weight=1)
+        main_frame.rowconfigure(1, weight=1)
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(0, weight=1)
+
+    def create_timers_tab(self, parent):
+        # Фрейм для таймеров
+        timers_container = ttk.Frame(parent)
+        timers_container.pack(fill=tk.BOTH, expand=True)
+        
+        # Таймер для глаз
+        eye_frame = ttk.LabelFrame(timers_container, text="👁️ Отдых для глаз", padding="10")
+        eye_frame.grid(row=0, column=0, padx=10, pady=5, sticky=(tk.W, tk.E, tk.N, tk.S))
+        
+        self.eye_timer_label = ttk.Label(eye_frame, text="20:00", font=('Arial', 24, 'bold'))
+        self.eye_timer_label.pack()
+        ttk.Label(eye_frame, text="до следующего перерыва").pack()
+        
+        self.eye_progress = ttk.Progressbar(eye_frame, length=200)
+        self.eye_progress.pack(pady=5)
+        
+        ttk.Button(eye_frame, text="Сделал перерыв!", 
+                  command=lambda: self.take_break('eye')).pack(pady=5)
+        
+        # Таймер для разминки
+        stretch_frame = ttk.LabelFrame(timers_container, text="🤸 Разминка", padding="10")
+        stretch_frame.grid(row=0, column=1, padx=10, pady=5, sticky=(tk.W, tk.E, tk.N, tk.S))
+        
+        self.stretch_timer_label = ttk.Label(stretch_frame, text="60:00", font=('Arial', 24, 'bold'))
+        self.stretch_timer_label.pack()
+        ttk.Label(stretch_frame, text="до разминки").pack()
+        
+        self.stretch_progress = ttk.Progressbar(stretch_frame, length=200)
+        self.stretch_progress.pack(pady=5)
+        
+        ttk.Button(stretch_frame, text="Размялся!", 
+                  command=lambda: self.take_break('stretch')).pack(pady=5)
+        
+        # Таймер для длинного перерыва
+        long_frame = ttk.LabelFrame(timers_container, text="☕ Большой перерыв", padding="10")
+        long_frame.grid(row=0, column=2, padx=10, pady=5, sticky=(tk.W, tk.E, tk.N, tk.S))
+        
+        self.long_timer_label = ttk.Label(long_frame, text="120:00", font=('Arial', 24, 'bold'))
+        self.long_timer_label.pack()
+        ttk.Label(long_frame, text="до большого перерыва").pack()
+        
+        self.long_progress = ttk.Progressbar(long_frame, length=200)
+        self.long_progress.pack(pady=5)
+        
+        ttk.Button(long_frame, text="Отдохнул!", 
+                  command=lambda: self.take_break('long')).pack(pady=5)
+        
+        # Конфигурируем веса
+        for i in range(3):
+            timers_container.columnconfigure(i, weight=1)
+
+    def create_stats_tab(self, parent):
+        stats_container = ttk.Frame(parent)
+        stats_container.pack(fill=tk.BOTH, expand=True)
+        
+        # Статистика за сегодня
+        today_frame = ttk.LabelFrame(stats_container, text="📊 Сегодняшняя статистика", padding="10")
+        today_frame.pack(fill=tk.X, pady=5)
+        
+        self.eye_breaks_label = ttk.Label(today_frame, text="Перерывы для глаз: 0")
+        self.eye_breaks_label.grid(row=0, column=0, sticky=tk.W, padx=10)
+        
+        self.stretch_breaks_label = ttk.Label(today_frame, text="Разминки: 0")
+        self.stretch_breaks_label.grid(row=0, column=1, sticky=tk.W, padx=10)
+        
+        self.water_label = ttk.Label(today_frame, text="Стаканов воды: 0")
+        self.water_label.grid(row=1, column=0, sticky=tk.W, padx=10)
+        
+        self.streak_label = ttk.Label(today_frame, text="Streak дней: 3")
+        self.streak_label.grid(row=1, column=1, sticky=tk.W, padx=10)
+        
+        # График здоровья (упрощенный)
+        health_frame = ttk.LabelFrame(stats_container, text="📈 Health Score за день", padding="10")
+        health_frame.pack(fill=tk.X, pady=5)
+        
+        self.health_canvas = tk.Canvas(health_frame, height=100, bg='white')
+        self.health_canvas.pack(fill=tk.X, padx=10, pady=5)
+
+    def create_ai_tab(self, parent):
+        ai_container = ttk.Frame(parent)
+        ai_container.pack(fill=tk.BOTH, expand=True)
+        
+        # Текущий совет
+        tip_frame = ttk.LabelFrame(ai_container, text="🧠 ИИ Совет", padding="10")
+        tip_frame.pack(fill=tk.X, pady=5)
+        
+        self.tip_label = ttk.Label(tip_frame, text=self.current_tip, 
+                                  wraplength=600, justify=tk.LEFT, font=('Arial', 11))
+        self.tip_label.pack(pady=10)
+        
+        ttk.Button(tip_frame, text="Получить новый совет", 
+                  command=self.get_new_tip).pack()
+        
+        # Персональные рекомендации
+        personal_frame = ttk.LabelFrame(ai_container, text="🎯 Персональные рекомендации", padding="10")
+        personal_frame.pack(fill=tk.X, pady=5)
+        
+        recommendations = [
+            "• Учитывая ваш синдром сухого глаза, делайте перерывы чаще - каждые 15 минут",
+            "• Попробуйте упражнение: закрывайте глаза на 20 секунд каждые 10 минут",
+            "• Рассмотрите покупку увлажнителя воздуха для рабочего места",
+            "• Увеличьте размер шрифта на 10-15% для снижения напряжения глаз"
+        ]
+        
+        for rec in recommendations:
+            ttk.Label(personal_frame, text=rec, wraplength=600, 
+                     justify=tk.LEFT).pack(anchor=tk.W, pady=2)
+
+    def create_settings_tab(self, parent):
+        settings_container = ttk.Frame(parent)
+        settings_container.pack(fill=tk.BOTH, expand=True)
+        
+        # Интервалы
+        intervals_frame = ttk.LabelFrame(settings_container, text="⏱️ Интервалы (минуты)", padding="10")
+        intervals_frame.pack(fill=tk.X, pady=5)
+        
+        ttk.Label(intervals_frame, text="Перерыв для глаз:").grid(row=0, column=0, sticky=tk.W, padx=5)
+        self.eye_interval_var = tk.IntVar(value=self.settings['eye_break_interval'])
+        ttk.Entry(intervals_frame, textvariable=self.eye_interval_var, width=10).grid(row=0, column=1, padx=5)
+        
+        ttk.Label(intervals_frame, text="Разминка:").grid(row=1, column=0, sticky=tk.W, padx=5)
+        self.stretch_interval_var = tk.IntVar(value=self.settings['stretch_break_interval'])
+        ttk.Entry(intervals_frame, textvariable=self.stretch_interval_var, width=10).grid(row=1, column=1, padx=5)
+        
+        ttk.Label(intervals_frame, text="Большой перерыв:").grid(row=2, column=0, sticky=tk.W, padx=5)
+        self.long_interval_var = tk.IntVar(value=self.settings['long_break_interval'])
+        ttk.Entry(intervals_frame, textvariable=self.long_interval_var, width=10).grid(row=2, column=1, padx=5)
+        
+        # Настройки уведомлений
+        notifications_frame = ttk.LabelFrame(settings_container, text="🔔 Уведомления", padding="10")
+        notifications_frame.pack(fill=tk.X, pady=5)
+        
+        self.notifications_var = tk.BooleanVar(value=self.settings['notifications'])
+        ttk.Checkbutton(notifications_frame, text="Включить уведомления", 
+                       variable=self.notifications_var).pack(anchor=tk.W)
+        
+        self.tray_var = tk.BooleanVar(value=self.settings['minimize_to_tray'])
+        ttk.Checkbutton(notifications_frame, text="Сворачивать в системный трей", 
+                       variable=self.tray_var).pack(anchor=tk.W)
+        
+        self.autostart_var = tk.BooleanVar(value=self.settings['auto_start'])
+        ttk.Checkbutton(notifications_frame, text="Автозапуск с Windows", 
+                       variable=self.autostart_var).pack(anchor=tk.W)
+        
+        # Кнопка сохранения
+        ttk.Button(settings_container, text="Сохранить настройки", 
+                  command=self.save_settings).pack(pady=10)
+
+    def update_display(self):
+        """Обновляет отображение данных в интерфейсе"""
+        # Обновляем время работы
+        session_duration = datetime.now() - self.stats['session_start']
+        hours = int(session_duration.total_seconds() // 3600)
+        minutes = int((session_duration.total_seconds() % 3600) // 60)
+        self.time_label.config(text=f"Время за ПК: {hours}ч {minutes}м")
+        
+        # Обновляем Health Score
+        health_score = self.calculate_health_score()
+        self.health_score_label.config(text=f"Health Score: {health_score}")
+        
+        # Обновляем таймеры
+        self.update_timers()
+        
+        # Обновляем статистику
+        self.eye_breaks_label.config(text=f"Перерывы для глаз: {self.stats['eye_breaks_taken']}")
+        self.stretch_breaks_label.config(text=f"Разминки: {self.stats['stretch_breaks_taken']}")
+        self.water_label.config(text=f"Стаканов воды: {self.stats['water_count']}")
+        self.streak_label.config(text=f"Streak дней: {self.stats['current_streak']}")
+
+    def update_timers(self):
+        """Обновляет отображение таймеров"""
+        now = datetime.now()
+        
+        # Таймер для глаз
+        eye_elapsed = (now - self.last_breaks['eye']).total_seconds() / 60
+        eye_remaining = max(0, self.settings['eye_break_interval'] - eye_elapsed)
+        mins = int(eye_remaining)
+        secs = int((eye_remaining - mins) * 60)
+        self.eye_timer_label.config(text=f"{mins:02d}:{secs:02d}")
+        
+        if eye_remaining > 0:
+            progress = (eye_elapsed / self.settings['eye_break_interval']) * 100
+            self.eye_progress['value'] = min(100, progress)
+        else:
+            self.eye_progress['value'] = 100
+        
+        # Таймер для разминки
+        stretch_elapsed = (now - self.last_breaks['stretch']).total_seconds() / 60
+        stretch_remaining = max(0, self.settings['stretch_break_interval'] - stretch_elapsed)
+        mins = int(stretch_remaining)
+        secs = int((stretch_remaining - mins) * 60)
+        self.stretch_timer_label.config(text=f"{mins:02d}:{secs:02d}")
+        
+        if stretch_remaining > 0:
+            progress = (stretch_elapsed / self.settings['stretch_break_interval']) * 100
+            self.stretch_progress['value'] = min(100, progress)
+        else:
+            self.stretch_progress['value'] = 100
+        
+        # Таймер для длинного перерыва
+        long_elapsed = (now - self.last_breaks['long']).total_seconds() / 60
+        long_remaining = max(0, self.settings['long_break_interval'] - long_elapsed)
+        mins = int(long_remaining)
+        secs = int((long_remaining - mins) * 60)
+        self.long_timer_label.config(text=f"{mins:02d}:{secs:02d}")
+        
+        if long_remaining > 0:
+            progress = (long_elapsed / self.settings['long_break_interval']) * 100
+            self.long_progress['value'] = min(100, progress)
+        else:
+            self.long_progress['value'] = 100
+
+    def calculate_health_score(self):
+        """Вычисляет Health Score на основе активности"""
+        score = 100
+        
+        # Штраф за время без перерывов
+        session_hours = (datetime.now() - self.stats['session_start']).total_seconds() / 3600
+        score -= max(0, (session_hours - 1) * 5)  # -5 за каждый час после первого
+        
+        # Бонус за перерывы
+        score += self.stats['eye_breaks_taken'] * 5
+        score += self.stats['stretch_breaks_taken'] * 10
+        score += self.stats['water_count'] * 3
+        
+        return max(0, min(100, int(score)))
+
+    def take_break(self, break_type):
+        """Отмечает взятый перерыв"""
+        self.last_breaks[break_type] = datetime.now()
+        
+        if break_type == 'eye':
+            self.stats['eye_breaks_taken'] += 1
+            messagebox.showinfo("Отлично!", "Хороший перерыв для глаз! 👁️\nПосмотрите вдаль и поморгайте.")
+        elif break_type == 'stretch':
+            self.stats['stretch_breaks_taken'] += 1
+            messagebox.showinfo("Супер!", "Отличная разминка! 🤸\nВаши мышцы благодарят вас!")
+        elif break_type == 'long':
+            messagebox.showinfo("Замечательно!", "Хороший отдых! ☕\nТеперь можно продолжить работу!")
+
+    def drink_water(self):
+        """Отмечает выпитый стакан воды"""
+        self.stats['water_count'] += 1
+        messagebox.showinfo("Молодец!", f"💧 Отличная гидратация!\nВыпито стаканов сегодня: {self.stats['water_count']}")
+
+    def get_new_tip(self):
+        """Получает новый ИИ совет"""
+        self.current_tip = random.choice(self.ai_tips)
+        if hasattr(self, 'tip_label'):
+            self.tip_label.config(text=self.current_tip)
+
+    def check_notifications(self):
+        """Проверяет, нужно ли показать уведомление"""
+        if not self.settings['notifications']:
+            return
+        
+        now = datetime.now()
+        
+        # Проверяем перерыв для глаз
+        eye_elapsed = (now - self.last_breaks['eye']).total_seconds() / 60
+        if eye_elapsed >= self.settings['eye_break_interval']:
+            self.show_notification("Время отдыха для глаз! 👁️", 
+                                 "Правило 20-20-20: смотрите на объект в 6 метрах 20 секунд")
+            return
+        
+        # Проверяем разминку
+        stretch_elapsed = (now - self.last_breaks['stretch']).total_seconds() / 60
+        if stretch_elapsed >= self.settings['stretch_break_interval']:
+            self.show_notification("Время размяться! 🤸", 
+                                 "Встаньте, потянитесь, сделайте несколько упражнений")
+            return
+
+    def show_notification(self, title, message):
+        """Показывает системное уведомление"""
+        try:
+            notification.notify(
+                title=title,
+                message=message,
+                timeout=10
+            )
+        except:
+            # Fallback на messagebox если системные уведомления не работают
+            messagebox.showinfo(title, message)
+
+    def setup_tray(self):
+        """Настраивает системный трей"""
+        # Создаем простую иконку
+        def create_image():
+            image = Image.new('RGB', (64, 64), color='blue')
+            dc = ImageDraw.Draw(image)
+            dc.ellipse([16, 16, 48, 48], fill='white')
+            return image
+        
+        image = create_image()
+        
+        menu = pystray.Menu(
+            item('Показать', self.show_window),
+            item('Перерыв для глаз', lambda: self.take_break('eye')),
+            item('Размяться', lambda: self.take_break('stretch')),
+            pystray.Menu.SEPARATOR,
+            item('Выход', self.quit_app)
+        )
+        
+        self.tray_icon = pystray.Icon("health_tracker", image, "PC Health Tracker", menu)
+
+    def show_window(self, icon=None, item=None):
+        """Показывает окно приложения"""
+        self.root.deiconify()
+        self.root.lift()
+
+    def hide_to_tray(self):
+        """Скрывает окно в трей"""
+        self.root.withdraw()
+        if not hasattr(self, 'tray_thread'):
+            self.tray_thread = threading.Thread(target=self.tray_icon.run, daemon=True)
+            self.tray_thread.start()
+
+    def on_closing(self):
+        """Обработка закрытия окна"""
+        if self.settings['minimize_to_tray']:
+            self.hide_to_tray()
+        else:
+            self.quit_app()
+
+    def quit_app(self, icon=None, item=None):
+        """Полное закрытие приложения"""
+        self.running = False
+        if hasattr(self, 'tray_icon'):
+            self.tray_icon.stop()
+        self.save_settings()
+        self.root.quit()
+
+    def start_background_threads(self):
+        """Запускает фоновые процессы"""
+        # Поток для обновления интерфейса
+        def update_thread():
+            while self.running:
+                try:
+                    self.root.after(0, self.update_display)
+                    time.sleep(1)
+                except:
+                    break
+        
+        # Поток для проверки уведомлений
+        def notification_thread():
+            while self.running:
+                try:
+                    self.check_notifications()
+                    time.sleep(60)  # Проверяем каждую минуту
+                except:
+                    break
+        
+        threading.Thread(target=update_thread, daemon=True).start()
+        threading.Thread(target=notification_thread, daemon=True).start()
+
+    def save_settings(self):
+        """Сохраняет настройки в файл"""
+        self.settings.update({
+            'eye_break_interval': self.eye_interval_var.get(),
+            'stretch_break_interval': self.stretch_interval_var.get(),
+            'long_break_interval': self.long_interval_var.get(),
+            'notifications': self.notifications_var.get(),
+            'minimize_to_tray': self.tray_var.get(),
+            'auto_start': self.autostart_var.get()
+        })
+        
+        try:
+            with open('health_tracker_settings.json', 'w', encoding='utf-8') as f:
+                # Конвертируем datetime объекты в строки для JSON
+                settings_to_save = self.settings.copy()
+                json.dump(settings_to_save, f, indent=2, ensure_ascii=False)
+            messagebox.showinfo("Успех", "Настройки сохранены!")
+        except Exception as e:
+            messagebox.showerror("Ошибка", f"Не удалось сохранить настройки: {e}")
+
+    def load_settings(self):
+        """Загружает настройки из файла"""
+        try:
+            if os.path.exists('health_tracker_settings.json'):
+                with open('health_tracker_settings.json', 'r', encoding='utf-8') as f:
+                    loaded_settings = json.load(f)
+                    self.settings.update(loaded_settings)
+        except Exception as e:
+            print(f"Не удалось загрузить настройки: {e}")
+
+    def run(self):
+        """Запускает приложение"""
+        self.root.mainloop()
+
+if __name__ == "__main__":
+    app = HealthTracker()
+    app.run()
