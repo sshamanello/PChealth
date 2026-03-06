@@ -18,8 +18,8 @@ class HealthTracker:
     def __init__(self):
         self.root = tk.Tk()
         self.root.title("PC Health Tracker")
-        self.root.geometry("800x600")
-        self.root.configure(bg='#f0f8ff')
+        self.root.geometry("960x680")
+        self.root.configure(bg='#eef6ff')
         
         # Данные приложения
         self.settings = {
@@ -95,7 +95,7 @@ class HealthTracker:
         
         # Заголовок
         title_frame = ttk.Frame(main_frame)
-        title_frame.grid(row=0, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=(0, 20))
+        title_frame.grid(row=0, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=(0, 12))
         
         ttk.Label(title_frame, text="PC Health Tracker", 
                  font=('Arial', 20, 'bold')).grid(row=0, column=0, sticky=tk.W)
@@ -112,9 +112,19 @@ class HealthTracker:
                                            font=('Arial', 12, 'bold'))
         self.health_score_label.grid(row=1, column=1, sticky=tk.E)
         
+        # Today dashboard (быстрая полезная сводка)
+        today_card = ttk.LabelFrame(main_frame, text="Сегодня", padding="10")
+        today_card.grid(row=1, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=(0, 8))
+
+        self.today_summary_label = ttk.Label(today_card, text="Инициализация…", font=('Arial', 10, 'bold'))
+        self.today_summary_label.grid(row=0, column=0, sticky=tk.W)
+
+        self.risk_label = ttk.Label(today_card, text="Риск утомления: низкий", font=('Arial', 10))
+        self.risk_label.grid(row=0, column=1, sticky=tk.E, padx=10)
+
         # Notebook для вкладок
         notebook = ttk.Notebook(main_frame)
-        notebook.grid(row=1, column=0, columnspan=3, sticky=(tk.W, tk.E, tk.N, tk.S), pady=10)
+        notebook.grid(row=2, column=0, columnspan=3, sticky=(tk.W, tk.E, tk.N, tk.S), pady=10)
         
         # Вкладка "Таймеры"
         timers_frame = ttk.Frame(notebook, padding="10")
@@ -143,7 +153,7 @@ class HealthTracker:
         
         # Панель быстрых действий
         actions_frame = ttk.LabelFrame(main_frame, text="Быстрые действия", padding="10")
-        actions_frame.grid(row=2, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=10)
+        actions_frame.grid(row=3, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=10)
         
         ttk.Button(actions_frame, text="👁️ Отдых для глаз", 
                   command=lambda: self.take_break('eye')).grid(row=0, column=0, padx=5)
@@ -158,7 +168,7 @@ class HealthTracker:
         
         # Конфигурируем веса для растягивания
         main_frame.columnconfigure(0, weight=1)
-        main_frame.rowconfigure(1, weight=1)
+        main_frame.rowconfigure(2, weight=1)
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
 
@@ -452,6 +462,19 @@ class HealthTracker:
         compliance = int(min(100, ((self.stats['eye_breaks_taken'] / expected_eye) * 50) + ((self.stats['stretch_breaks_taken'] / expected_stretch) * 50)))
         if hasattr(self, 'compliance_label'):
             self.compliance_label.config(text=f"Соблюдение перерывов: {compliance}%")
+
+        if hasattr(self, 'today_summary_label'):
+            self.today_summary_label.config(
+                text=f"Сегодня: активность {active_h}ч {active_m}м • глаза {self.stats['eye_breaks_taken']} • разминки {self.stats['stretch_breaks_taken']} • вода {self.stats['water_count']}"
+            )
+        if hasattr(self, 'risk_label'):
+            if compliance >= 75 and health_score >= 70:
+                risk = 'низкий'
+            elif compliance >= 45 and health_score >= 45:
+                risk = 'средний'
+            else:
+                risk = 'высокий'
+            self.risk_label.config(text=f"Риск утомления: {risk}")
 
     def update_timers(self):
         """Обновляет отображение таймеров"""
