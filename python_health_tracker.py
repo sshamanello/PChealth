@@ -37,10 +37,13 @@ class HealthTracker:
         self.stats = {
             'session_start': datetime.now(),
             'screen_time': 0,
+            'active_minutes': 0,
             'eye_breaks_taken': 0,
             'stretch_breaks_taken': 0,
+            'reminders_sent': 0,
             'water_count': 0,
-            'current_streak': 3
+            'current_streak': 3,
+            'date': datetime.now().strftime('%Y-%m-%d')
         }
         
         self.last_breaks = {
@@ -48,6 +51,8 @@ class HealthTracker:
             'stretch': datetime.now(),
             'long': datetime.now()
         }
+        self.last_notification_at = {'eye': datetime.min, 'stretch': datetime.min}
+        self.snooze_until = datetime.min
         
         self.ai_tips = [
             "Попробуйте метод Помодоро: 25 минут работы, 5 минут перерыва.",
@@ -146,14 +151,18 @@ class HealthTracker:
                   command=lambda: self.take_break('stretch')).grid(row=0, column=1, padx=5)
         ttk.Button(actions_frame, text="💧 Выпил воды", 
                   command=self.drink_water).grid(row=0, column=2, padx=5)
+        ttk.Button(actions_frame, text="⏳ Отложить 10м", 
+                  command=self.snooze_reminders_10m).grid(row=0, column=3, padx=5)
         ttk.Button(actions_frame, text="🧠 Новый совет", 
-                  command=self.get_new_tip).grid(row=0, column=3, padx=5)
+                  command=self.get_new_tip).grid(row=0, column=4, padx=5)
         
         # Конфигурируем веса для растягивания
         main_frame.columnconfigure(0, weight=1)
         main_frame.rowconfigure(1, weight=1)
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
+
+        self.refresh_activity_feed()
 
     def create_timers_tab(self, parent):
         # Фрейм для таймеров
@@ -225,6 +234,12 @@ class HealthTracker:
         
         self.streak_label = ttk.Label(today_frame, text="Streak дней: 3")
         self.streak_label.grid(row=1, column=1, sticky=tk.W, padx=10)
+
+        self.active_time_label = ttk.Label(today_frame, text="Активное время: 0ч 0м")
+        self.active_time_label.grid(row=2, column=0, sticky=tk.W, padx=10)
+
+        self.compliance_label = ttk.Label(today_frame, text="Соблюдение перерывов: 0%")
+        self.compliance_label.grid(row=2, column=1, sticky=tk.W, padx=10)
         
         # График здоровья (упрощенный)
         health_frame = ttk.LabelFrame(stats_container, text="📈 Health Score за день", padding="10")
@@ -362,6 +377,36 @@ class HealthTracker:
             pass
         self.refresh_activity_feed()
 
+    def snooze_reminders_10m(self):
+        self.snooze_until = datetime.now() + timedelta(minutes=10)
+        self.log_event('snooze', 'Напоминания отложены на 10 минут')
+        messagebox.showinfo('Отложено', 'Напоминания отложены на 10 минут ⏳')
+
+    def reset_daily_stats_if_needed(self):
+        today = datetime.now().strftime('%Y-%m-%d')
+        if self.stats.get('date') == today:
+            return
+        self.stats.update({
+            'date': today,
+            'active_minutes': 0,
+            'eye_breaks_taken': 0,
+            'stretch_breaks_taken': 0,
+            'reminders_sent': 0,
+            'water_count': 0,
+            'session_start': datetime.now(),
+        })
+        self.log_event('daily_reset', 'Сброс дневной статистики на новый день')
+        self.save_daily_stats()
+
+    def save_daily_stats(self):
+        try:
+            payload = self.stats.copy()
+            payload['session_start'] = self.stats['session_start'].isoformat()
+            with open('health_daily_stats.json', 'w', encoding='utf-8') as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
     def send_telegram_message(self, text):
         if not self.settings.get('telegram_enabled'):
             return
@@ -396,6 +441,17 @@ class HealthTracker:
         self.stretch_breaks_label.config(text=f"Разминки: {self.stats['stretch_breaks_taken']}")
         self.water_label.config(text=f"Стаканов воды: {self.stats['water_count']}")
         self.streak_label.config(text=f"Streak дней: {self.stats['current_streak']}")
+
+        active_h = int(self.stats.get('active_minutes', 0) // 60)
+        active_m = int(self.stats.get('active_minutes', 0) % 60)
+        if hasattr(self, 'active_time_label'):
+            self.active_time_label.config(text=f"Активное время: {active_h}ч {active_m}м")
+
+        expected_eye = max(1, int(session_duration.total_seconds() // (self.settings['eye_break_interval'] * 60)))
+        expected_stretch = max(1, int(session_duration.total_seconds() // (self.settings['stretch_break_interval'] * 60)))
+        compliance = int(min(100, ((self.stats['eye_breaks_taken'] / expected_eye) * 50) + ((self.stats['stretch_breaks_taken'] / expected_stretch) * 50)))
+        if hasattr(self, 'compliance_label'):
+            self.compliance_label.config(text=f"Соблюдение перерывов: {compliance}%")
 
     def update_timers(self):
         """Обновляет отображение таймеров"""
@@ -494,21 +550,33 @@ class HealthTracker:
         """Проверяет, нужно ли показать уведомление"""
         if not self.settings['notifications']:
             return
-        
+
         now = datetime.now()
-        
+        self.reset_daily_stats_if_needed()
+
+        if now < self.snooze_until:
+            return
+
         # Проверяем перерыв для глаз
         eye_elapsed = (now - self.last_breaks['eye']).total_seconds() / 60
-        if eye_elapsed >= self.settings['eye_break_interval']:
+        eye_cooldown = (now - self.last_notification_at['eye']).total_seconds() / 60
+        if eye_elapsed >= self.settings['eye_break_interval'] and eye_cooldown >= 10:
+            self.last_notification_at['eye'] = now
+            self.stats['reminders_sent'] += 1
             self.show_notification("Время отдыха для глаз! 👁️", 
                                  "Правило 20-20-20: смотрите на объект в 6 метрах 20 секунд")
+            self.save_daily_stats()
             return
-        
+
         # Проверяем разминку
         stretch_elapsed = (now - self.last_breaks['stretch']).total_seconds() / 60
-        if stretch_elapsed >= self.settings['stretch_break_interval']:
+        stretch_cooldown = (now - self.last_notification_at['stretch']).total_seconds() / 60
+        if stretch_elapsed >= self.settings['stretch_break_interval'] and stretch_cooldown >= 15:
+            self.last_notification_at['stretch'] = now
+            self.stats['reminders_sent'] += 1
             self.show_notification("Время размяться! 🤸", 
                                  "Встаньте, потянитесь, сделайте несколько упражнений")
+            self.save_daily_stats()
             return
 
     def show_notification(self, title, message):
@@ -568,18 +636,26 @@ class HealthTracker:
     def quit_app(self, icon=None, item=None):
         """Полное закрытие приложения"""
         self.running = False
+        self.log_event('session', 'Сессия завершена')
         if hasattr(self, 'tray_icon'):
             self.tray_icon.stop()
         self.save_settings()
+        self.save_daily_stats()
         self.root.quit()
 
     def start_background_threads(self):
         """Запускает фоновые процессы"""
         # Поток для обновления интерфейса
         def update_thread():
+            tick = 0
             while self.running:
                 try:
                     self.root.after(0, self.update_display)
+                    tick += 1
+                    if tick >= 60:
+                        self.stats['active_minutes'] = int(self.stats.get('active_minutes', 0)) + 1
+                        tick = 0
+                        self.save_daily_stats()
                     time.sleep(1)
                 except:
                     break
@@ -628,6 +704,18 @@ class HealthTracker:
                     self.settings.update(loaded_settings)
         except Exception as e:
             print(f"Не удалось загрузить настройки: {e}")
+
+        # load daily stats
+        try:
+            if os.path.exists('health_daily_stats.json'):
+                with open('health_daily_stats.json', 'r', encoding='utf-8') as f:
+                    ds = json.load(f)
+                if ds.get('date') == datetime.now().strftime('%Y-%m-%d'):
+                    self.stats.update(ds)
+                    if isinstance(self.stats.get('session_start'), str):
+                        self.stats['session_start'] = datetime.fromisoformat(self.stats['session_start'])
+        except Exception:
+            pass
 
         # load activity feed history
         try:
