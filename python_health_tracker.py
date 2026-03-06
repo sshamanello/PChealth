@@ -6,6 +6,8 @@ import json
 import os
 from datetime import datetime, timedelta
 import random
+import urllib.parse
+import urllib.request
 from plyer import notification  # pip install plyer
 import pystray
 from PIL import Image, ImageDraw
@@ -26,7 +28,10 @@ class HealthTracker:
             'long_break_interval': 120,  # минуты
             'notifications': True,
             'minimize_to_tray': True,
-            'auto_start': True
+            'auto_start': True,
+            'telegram_enabled': False,
+            'telegram_bot_token': '',
+            'telegram_chat_id': ''
         }
         
         self.stats = {
@@ -58,7 +63,9 @@ class HealthTracker:
         ]
         
         self.current_tip = random.choice(self.ai_tips)
-        
+        self.activity_log_file = 'health_activity_log.jsonl'
+        self.activity_events = []
+
         # Загружаем настройки
         self.load_settings()
         
@@ -74,6 +81,7 @@ class HealthTracker:
         
         # Обработка закрытия окна
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
+        self.log_event('session', 'Сессия запущена')
 
     def create_interface(self):
         # Главный фрейм
@@ -118,6 +126,11 @@ class HealthTracker:
         notebook.add(ai_frame, text="ИИ Советы")
         self.create_ai_tab(ai_frame)
         
+        # Вкладка "Эфир активности"
+        activity_frame = ttk.Frame(notebook, padding="10")
+        notebook.add(activity_frame, text="Эфир активности")
+        self.create_activity_tab(activity_frame)
+
         # Вкладка "Настройки"
         settings_frame = ttk.Frame(notebook, padding="10")
         notebook.add(settings_frame, text="Настройки")
@@ -250,6 +263,20 @@ class HealthTracker:
             ttk.Label(personal_frame, text=rec, wraplength=600, 
                      justify=tk.LEFT).pack(anchor=tk.W, pady=2)
 
+    def create_activity_tab(self, parent):
+        activity_container = ttk.Frame(parent)
+        activity_container.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(activity_container, text="Последние события (эфир):", font=('Arial', 11, 'bold')).pack(anchor=tk.W)
+
+        self.activity_listbox = tk.Listbox(activity_container, height=16)
+        self.activity_listbox.pack(fill=tk.BOTH, expand=True, pady=8)
+
+        controls = ttk.Frame(activity_container)
+        controls.pack(fill=tk.X)
+        ttk.Button(controls, text="Обновить", command=self.refresh_activity_feed).pack(side=tk.LEFT, padx=4)
+        ttk.Button(controls, text="Очистить эфир", command=self.clear_activity_feed).pack(side=tk.LEFT, padx=4)
+
     def create_settings_tab(self, parent):
         settings_container = ttk.Frame(parent)
         settings_container.pack(fill=tk.BOTH, expand=True)
@@ -285,10 +312,69 @@ class HealthTracker:
         self.autostart_var = tk.BooleanVar(value=self.settings['auto_start'])
         ttk.Checkbutton(notifications_frame, text="Автозапуск с Windows", 
                        variable=self.autostart_var).pack(anchor=tk.W)
+
+        telegram_frame = ttk.LabelFrame(settings_container, text="📨 Telegram синхронизация", padding="10")
+        telegram_frame.pack(fill=tk.X, pady=5)
+
+        self.telegram_enabled_var = tk.BooleanVar(value=self.settings.get('telegram_enabled', False))
+        ttk.Checkbutton(telegram_frame, text="Включить Telegram уведомления", variable=self.telegram_enabled_var).grid(row=0, column=0, columnspan=2, sticky=tk.W)
+
+        ttk.Label(telegram_frame, text="Bot token:").grid(row=1, column=0, sticky=tk.W, padx=5, pady=2)
+        self.telegram_token_var = tk.StringVar(value=self.settings.get('telegram_bot_token', ''))
+        ttk.Entry(telegram_frame, textvariable=self.telegram_token_var, width=60, show='*').grid(row=1, column=1, sticky=tk.W, padx=5, pady=2)
+
+        ttk.Label(telegram_frame, text="Chat ID:").grid(row=2, column=0, sticky=tk.W, padx=5, pady=2)
+        self.telegram_chat_var = tk.StringVar(value=self.settings.get('telegram_chat_id', ''))
+        ttk.Entry(telegram_frame, textvariable=self.telegram_chat_var, width=30).grid(row=2, column=1, sticky=tk.W, padx=5, pady=2)
         
         # Кнопка сохранения
         ttk.Button(settings_container, text="Сохранить настройки", 
                   command=self.save_settings).pack(pady=10)
+
+    def log_event(self, event_type, message):
+        event = {
+            'ts': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+            'type': event_type,
+            'message': message,
+        }
+        self.activity_events.append(event)
+        self.activity_events = self.activity_events[-200:]
+        try:
+            with open(self.activity_log_file, 'a', encoding='utf-8') as f:
+                f.write(json.dumps(event, ensure_ascii=False) + '\n')
+        except Exception:
+            pass
+        self.refresh_activity_feed()
+
+    def refresh_activity_feed(self):
+        if not hasattr(self, 'activity_listbox'):
+            return
+        self.activity_listbox.delete(0, tk.END)
+        for e in reversed(self.activity_events[-100:]):
+            self.activity_listbox.insert(tk.END, f"[{e['ts']}] {e['type']}: {e['message']}")
+
+    def clear_activity_feed(self):
+        self.activity_events = []
+        try:
+            if os.path.exists(self.activity_log_file):
+                os.remove(self.activity_log_file)
+        except Exception:
+            pass
+        self.refresh_activity_feed()
+
+    def send_telegram_message(self, text):
+        if not self.settings.get('telegram_enabled'):
+            return
+        token = (self.settings.get('telegram_bot_token') or '').strip()
+        chat_id = (self.settings.get('telegram_chat_id') or '').strip()
+        if not token or not chat_id:
+            return
+        try:
+            payload = urllib.parse.urlencode({'chat_id': chat_id, 'text': text}).encode()
+            req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=payload)
+            urllib.request.urlopen(req, timeout=8).read()
+        except Exception:
+            pass
 
     def update_display(self):
         """Обновляет отображение данных в интерфейсе"""
@@ -372,20 +458,31 @@ class HealthTracker:
     def take_break(self, break_type):
         """Отмечает взятый перерыв"""
         self.last_breaks[break_type] = datetime.now()
-        
+
         if break_type == 'eye':
             self.stats['eye_breaks_taken'] += 1
-            messagebox.showinfo("Отлично!", "Хороший перерыв для глаз! 👁️\nПосмотрите вдаль и поморгайте.")
+            text = "Хороший перерыв для глаз! 👁️ Посмотрите вдаль и поморгайте."
+            messagebox.showinfo("Отлично!", text)
+            self.log_event('eye_break', text)
+            self.send_telegram_message(f"👁️ PCHealth: {text}")
         elif break_type == 'stretch':
             self.stats['stretch_breaks_taken'] += 1
-            messagebox.showinfo("Супер!", "Отличная разминка! 🤸\nВаши мышцы благодарят вас!")
+            text = "Отличная разминка! 🤸 Ваши мышцы благодарят вас!"
+            messagebox.showinfo("Супер!", text)
+            self.log_event('stretch_break', text)
+            self.send_telegram_message(f"🤸 PCHealth: {text}")
         elif break_type == 'long':
-            messagebox.showinfo("Замечательно!", "Хороший отдых! ☕\nТеперь можно продолжить работу!")
+            text = "Хороший отдых! ☕ Теперь можно продолжить работу!"
+            messagebox.showinfo("Замечательно!", text)
+            self.log_event('long_break', text)
+            self.send_telegram_message(f"☕ PCHealth: {text}")
 
     def drink_water(self):
         """Отмечает выпитый стакан воды"""
         self.stats['water_count'] += 1
-        messagebox.showinfo("Молодец!", f"💧 Отличная гидратация!\nВыпито стаканов сегодня: {self.stats['water_count']}")
+        text = f"💧 Отличная гидратация! Выпито стаканов сегодня: {self.stats['water_count']}"
+        messagebox.showinfo("Молодец!", text)
+        self.log_event('water', text)
 
     def get_new_tip(self):
         """Получает новый ИИ совет"""
@@ -416,6 +513,8 @@ class HealthTracker:
 
     def show_notification(self, title, message):
         """Показывает системное уведомление"""
+        self.log_event('reminder', f"{title} — {message}")
+        self.send_telegram_message(f"🔔 {title}\n{message}")
         try:
             notification.notify(
                 title=title,
@@ -505,7 +604,10 @@ class HealthTracker:
             'long_break_interval': self.long_interval_var.get(),
             'notifications': self.notifications_var.get(),
             'minimize_to_tray': self.tray_var.get(),
-            'auto_start': self.autostart_var.get()
+            'auto_start': self.autostart_var.get(),
+            'telegram_enabled': self.telegram_enabled_var.get(),
+            'telegram_bot_token': self.telegram_token_var.get().strip(),
+            'telegram_chat_id': self.telegram_chat_var.get().strip(),
         })
         
         try:
@@ -526,6 +628,15 @@ class HealthTracker:
                     self.settings.update(loaded_settings)
         except Exception as e:
             print(f"Не удалось загрузить настройки: {e}")
+
+        # load activity feed history
+        try:
+            if os.path.exists(self.activity_log_file):
+                with open(self.activity_log_file, 'r', encoding='utf-8') as f:
+                    self.activity_events = [json.loads(x) for x in f.read().splitlines() if x.strip()]
+                self.activity_events = self.activity_events[-200:]
+        except Exception:
+            self.activity_events = []
 
     def run(self):
         """Запускает приложение"""
